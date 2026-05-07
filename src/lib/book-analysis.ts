@@ -68,8 +68,11 @@ export type ReadingAdvice = {
   skipSections: string[];
 };
 
+export type AnalysisEngine = "llm" | "heuristic";
+
 export type BookAnalysis = {
   createdAt: string;
+  engine?: AnalysisEngine;
   oneSentenceSummary: string;
   executiveSummary: string;
   bookMap: {
@@ -299,6 +302,7 @@ export function analyzeBook(source: BookSource): BookAnalysis {
 
   return {
     createdAt: new Date().toISOString(),
+    engine: "heuristic",
     oneSentenceSummary: `${source.title} 主要围绕“${keywords.slice(0, 3).join("、") || "核心问题"}”展开，重点是：${cleanSentence(firstIdea)}`,
     executiveSummary: buildExecutiveSummary(source, coreIdeas, chapterSummaries),
     bookMap: {

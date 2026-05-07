@@ -219,6 +219,7 @@ function materialize(
 
   return {
     createdAt: new Date().toISOString(),
+    engine: "llm",
     oneSentenceSummary: raw.oneSentenceSummary?.trim() || `${source.title} 的核心要点。`,
     executiveSummary: raw.executiveSummary?.trim() || "（模型未返回全书概览）",
     bookMap: {

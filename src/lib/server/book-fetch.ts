@@ -126,7 +126,7 @@ async function fetchFromWikisource(
   }
 
   const cleaned = cleanWikisourceHtml(html);
-  let content = htmlToReadableText(cleaned);
+  let content = stripWikisourceBoilerplate(htmlToReadableText(cleaned));
   let notice: string | undefined;
 
   if (content.length < 600) {
@@ -294,12 +294,82 @@ function extractWikisourcePageTitle(sourceUrl: string | undefined): string | nul
 }
 
 function cleanWikisourceHtml(html: string): string {
-  return html
-    .replace(/<table[\s\S]*?<\/table>/gi, "")
-    .replace(/<div class="(?:noprint|reference|navigation)[\s\S]*?<\/div>/gi, "")
-    .replace(/<sup class="reference"[\s\S]*?<\/sup>/gi, "")
+  let working = html
     .replace(/<style[\s\S]*?<\/style>/gi, "")
     .replace(/<script[\s\S]*?<\/script>/gi, "");
+
+  // Drop balanced div blocks for known boilerplate classes (license / audio / spoken).
+  for (const className of ["licenseContainer", "licensetpl", "spoken", "headertemplate", "header_notes"]) {
+    working = removeBalancedDiv(working, className);
+  }
+
+  return working
+    .replace(/<table[\s\S]*?<\/table>/gi, "")
+    .replace(/<div class="(?:noprint|reference|navigation)[\s\S]*?<\/div>/gi, "")
+    .replace(/<sup class="reference"[\s\S]*?<\/sup>/gi, "");
+}
+
+function removeBalancedDiv(html: string, className: string): string {
+  const opener = new RegExp(`<div\\b[^>]*class="[^"]*\\b${className}\\b[^"]*"[^>]*>`, "i");
+  let result = html;
+  let safety = 0;
+
+  while (safety++ < 10) {
+    const match = opener.exec(result);
+    if (!match) break;
+    const start = match.index;
+    let depth = 1;
+    let i = start + match[0].length;
+    const len = result.length;
+
+    while (i < len && depth > 0) {
+      if (result.startsWith("<div", i)) {
+        const closeBracket = result.indexOf(">", i);
+        if (closeBracket < 0) break;
+        depth += 1;
+        i = closeBracket + 1;
+      } else if (result.startsWith("</div>", i)) {
+        depth -= 1;
+        i += 6;
+      } else {
+        i += 1;
+      }
+    }
+
+    if (depth !== 0) break;
+    result = result.slice(0, start) + result.slice(i);
+  }
+
+  return result;
+}
+
+const WIKISOURCE_BOILERPLATE_PATTERNS: RegExp[] = [
+  /此(?:先秦)?作品(?:在全世界)?[^。\n]*?公有领域[^。\n]*[。\.]?/g,
+  /作者逝世(?:已经)?超过\s*\d+\s*年[^。\n]*[。\.]?/g,
+  /作品于\s*\d{4}\s*年\s*\d+\s*月\s*\d+\s*日之前出版[。\.]?/g,
+  /[（(]\s*收听帮助\s*[)）]/g,
+  /更多有声文献/g,
+  /此录音(?:根据)?[^。\n]*录制[^。\n]*[。\.]?/g,
+];
+
+function stripWikisourceBoilerplate(text: string): string {
+  let result = text;
+  for (const pattern of WIKISOURCE_BOILERPLATE_PATTERNS) {
+    result = result.replace(pattern, "");
+  }
+
+  return result
+    .split("\n")
+    .filter((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return true;
+      if (trimmed === "[编辑]" || trimmed === "[edit]") return false;
+      if (/^\s*\[\d+\]\s*$/.test(trimmed)) return false;
+      return true;
+    })
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 function extractWikisourceSubpageTitles(html: string, parentTitle: string): string[] {
@@ -353,7 +423,7 @@ async function fetchWikisourceAggregate(lang: "zh", titles: string[]): Promise<s
         continue;
       }
 
-      const text = htmlToReadableText(cleanWikisourceHtml(html));
+      const text = stripWikisourceBoilerplate(htmlToReadableText(cleanWikisourceHtml(html)));
       if (text.trim().length < 80) {
         continue;
       }

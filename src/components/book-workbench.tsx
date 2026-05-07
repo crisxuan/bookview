@@ -608,7 +608,20 @@ export function BookWorkbench() {
                       </span>
                       <span className="mt-1 flex items-center justify-between gap-2 text-xs text-[#687064]">
                         <span className="truncate">{record.source.author}</span>
-                        <span>{record.source.analysisScope === "metadata" ? "元数据" : record.report.score.total.toFixed(1)}</span>
+                        <span className="flex items-center gap-1">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                              record.report.engine === "llm"
+                                ? "bg-[#e7f1ff] text-[#1d4f8a]"
+                                : "bg-[#fdecd1] text-[#8a5a14]"
+                            }`}
+                          >
+                            {record.report.engine === "llm" ? "GPT" : "本地"}
+                          </span>
+                          <span>
+                            {record.source.analysisScope === "metadata" ? "元数据" : record.report.score.total.toFixed(1)}
+                          </span>
+                        </span>
                       </span>
                     </button>
                   ))
@@ -777,6 +790,15 @@ function BookReportView({
               <span className="rounded-md bg-[#edf1e9] px-2.5 py-1">{source.format}</span>
               <span className="rounded-md bg-[#edf1e9] px-2.5 py-1">
                 {source.analysisScope === "metadata" ? "元数据级" : "全文级"}
+              </span>
+              <span
+                className={`rounded-md px-2.5 py-1 font-medium ${
+                  report.engine === "llm"
+                    ? "bg-[#e7f1ff] text-[#1d4f8a]"
+                    : "bg-[#fdecd1] text-[#8a5a14]"
+                }`}
+              >
+                {report.engine === "llm" ? "GPT 分析" : "本地启发式（回退）"}
               </span>
               <span>{source.sections.length} 个章节/片段</span>
               <span>{source.content.length.toLocaleString("zh-CN")} 字符</span>
