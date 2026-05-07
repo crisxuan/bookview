@@ -32,6 +32,9 @@ import {
   type SourceFormat,
 } from "@/lib/book-analysis";
 import {
+  analyzeBookWithLlmApi,
+  fetchBookFullText,
+  fetchedBookToAnalysisInput,
   formatAccess,
   parseZhihaiPastedResults,
   resourceToAnalysisInput,
@@ -81,8 +84,10 @@ export function BookWorkbench() {
   } | null>(null);
   const [error, setError] = useState("");
   const [resourceError, setResourceError] = useState("");
+  const [resourceNotice, setResourceNotice] = useState("");
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
+  const [fetchingResourceId, setFetchingResourceId] = useState("");
   const [isHydrated, setIsHydrated] = useState(false);
 
   useEffect(() => {
@@ -156,24 +161,34 @@ export function BookWorkbench() {
 
     setIsAnalyzing(true);
     setAnswer(null);
-    await wait(260);
+
+    const source = buildBookSource({
+      title,
+      author,
+      goal,
+      content,
+      format: sourceFormat,
+      analysisScope: "full_text",
+    });
 
     try {
-      const source = buildBookSource({
-        title,
-        author,
-        goal,
-        content,
-        format: sourceFormat,
-        analysisScope: "full_text",
-      });
-      const report = analyzeBook(source);
-      const nextRecord = {
-        source,
-        report,
-      };
+      const llmResult = await analyzeBookWithLlmApi({ source });
+      if (llmResult.status === "ok") {
+        setRecords((current) => [{ source: llmResult.source, report: llmResult.report }, ...current]);
+        setActiveId(llmResult.source.id);
+        setView("report");
+        return;
+      }
 
-      setRecords((current) => [nextRecord, ...current]);
+      const reason =
+        llmResult.status === "error"
+          ? llmResult.error
+          : llmResult.status === "no_content"
+            ? "图书内容为空。"
+            : "未知。";
+      setError(`GPT 分析未完成（${reason}），已用本地启发式分析回退。`);
+      const report = analyzeBook(source);
+      setRecords((current) => [{ source, report }, ...current]);
       setActiveId(source.id);
       setView("report");
     } catch (analyzeError) {
@@ -218,26 +233,61 @@ export function BookWorkbench() {
     }
   }
 
-  async function handleAnalyzeResource(resource: BookResource) {
+  async function handleFetchAndAnalyze(resource: BookResource) {
     setError("");
+    setResourceError("");
+    setResourceNotice("");
     setAnswer(null);
+    setFetchingResourceId(resource.id);
     setIsAnalyzing(true);
-    await wait(180);
 
     try {
-      const source = buildBookSource(resourceToAnalysisInput(resource));
-      const report = analyzeBook(source);
-      const nextRecord = {
-        source,
-        report,
-      };
+      const llmResult = await analyzeBookWithLlmApi({ resource });
 
-      setRecords((current) => [nextRecord, ...current]);
+      if (llmResult.status === "ok") {
+        const fetchPart = llmResult.fetchNotice ? `${llmResult.fetchNotice} ` : "";
+        const scopeLabel = llmResult.scope === "full_text" ? "全文" : "元数据";
+        setRecords((current) => [{ source: llmResult.source, report: llmResult.report }, ...current]);
+        setActiveId(llmResult.source.id);
+        setView("report");
+        setResourceNotice(`${fetchPart}已用 GPT 完成${scopeLabel}级分析。`);
+        return;
+      }
+
+      const fallbackReason =
+        llmResult.status === "error"
+          ? llmResult.error
+          : llmResult.status === "no_content"
+            ? "图书内容为空。"
+            : "未知。";
+
+      const fetchResult = resource.hasFullText
+        ? await fetchBookFullText(resource)
+        : ({ status: "unavailable" } as const);
+
+      let input: ReturnType<typeof resourceToAnalysisInput> | ReturnType<typeof fetchedBookToAnalysisInput>;
+      let notice = `GPT 分析未完成（${fallbackReason}），已切换到本地启发式分析。`;
+
+      if (fetchResult.status === "ok") {
+        input = fetchedBookToAnalysisInput(resource, fetchResult.book);
+        notice = `${notice} 拉到 ${fetchResult.book.sourceLabel} 全文（约 ${fetchResult.book.content.length.toLocaleString("zh-CN")} 字符）。`;
+      } else {
+        input = resourceToAnalysisInput(resource);
+        if (fetchResult.status === "error") {
+          notice = `${notice} 同时全文拉取失败（${fetchResult.error}）。`;
+        }
+      }
+
+      const source = buildBookSource(input);
+      const report = analyzeBook(source);
+      setRecords((current) => [{ source, report }, ...current]);
       setActiveId(source.id);
       setView("report");
+      setResourceNotice(notice);
     } catch (analyzeError) {
       setResourceError(analyzeError instanceof Error ? analyzeError.message : "资源分析失败。");
     } finally {
+      setFetchingResourceId("");
       setIsAnalyzing(false);
     }
   }
@@ -392,12 +442,19 @@ export function BookWorkbench() {
                   </div>
                 ) : null}
 
+                {resourceNotice ? (
+                  <div className="rounded-md border border-[#cfd7c9] bg-[#f3f8ef] px-3 py-2 text-sm leading-6 text-[#3d4a3a]">
+                    {resourceNotice}
+                  </div>
+                ) : null}
+
                 <div className="max-h-[480px] space-y-3 overflow-y-auto pr-1">
                   {resources.map((resource) => (
                     <ResourceCard
                       key={resource.id}
                       resource={resource}
-                      onAnalyze={() => void handleAnalyzeResource(resource)}
+                      isFetching={fetchingResourceId === resource.id}
+                      onAnalyze={() => void handleFetchAndAnalyze(resource)}
                       onUse={() => handleUseResource(resource)}
                     />
                   ))}
@@ -511,7 +568,7 @@ export function BookWorkbench() {
                   ) : (
                     <Sparkles aria-hidden="true" size={17} />
                   )}
-                  {isAnalyzing ? "分析中" : "生成图书解读"}
+                  {isAnalyzing ? "GPT 思考中（约 1-3 分钟）" : "生成图书解读"}
                 </button>
               </div>
             </section>
@@ -589,13 +646,22 @@ export function BookWorkbench() {
 
 function ResourceCard({
   resource,
+  isFetching,
   onAnalyze,
   onUse,
 }: {
   resource: BookResource;
+  isFetching: boolean;
   onAnalyze: () => void;
   onUse: () => void;
 }) {
+  const fullTextCapable = resource.hasFullText && resource.kind !== "blocked_source";
+  const primaryLabel = isFetching
+    ? "GPT 分析中…"
+    : fullTextCapable
+      ? "分析这本书"
+      : "AI 预分析";
+
   return (
     <article className="rounded-lg border border-[#d9ded4] bg-white p-3">
       <div className="grid grid-cols-[54px_1fr] gap-3">
@@ -644,9 +710,11 @@ function ResourceCard({
           <button
             type="button"
             onClick={onAnalyze}
-            className="inline-flex h-8 items-center justify-center rounded-md bg-[#234237] px-2 text-xs font-semibold text-white transition hover:bg-[#2d5748]"
+            disabled={isFetching}
+            className="inline-flex h-8 items-center justify-center gap-1 rounded-md bg-[#234237] px-2 text-xs font-semibold text-white transition hover:bg-[#2d5748] disabled:cursor-not-allowed disabled:opacity-60"
           >
-            AI 预分析
+            {isFetching ? <RefreshCw aria-hidden="true" size={13} className="animate-spin" /> : null}
+            {primaryLabel}
           </button>
         )}
         <button
@@ -1126,6 +1194,3 @@ function TagList({ title, items }: { title: string; items: string[] }) {
   );
 }
 
-function wait(ms: number) {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}

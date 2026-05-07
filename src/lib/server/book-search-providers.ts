@@ -1,4 +1,5 @@
 import { type BookResource } from "@/lib/book-resources";
+import { simplifyChinese } from "@/lib/server/book-fetch";
 
 type OpenLibraryDoc = {
   key?: string;
@@ -110,6 +111,8 @@ async function searchChineseWikisource(query: string): Promise<BookResource[]> {
     srnamespace: "0",
     format: "json",
     formatversion: "2",
+    variant: "zh-cn",
+    uselang: "zh-cn",
   });
 
   const payload = await fetchJson<{
@@ -118,27 +121,34 @@ async function searchChineseWikisource(query: string): Promise<BookResource[]> {
     };
   }>(`https://zh.wikisource.org/w/api.php?${params.toString()}`);
 
-  return (payload.query?.search ?? [])
-    .filter((item) => item.title)
-    .map((item) => {
-      const title = item.title ?? "未命名文本";
-      const urlTitle = encodeURIComponent(title.replaceAll(" ", "_"));
+  const items = (payload.query?.search ?? []).filter((item) => item.title);
+  const rawSnippets = items.map((item) => stripHtml(item.snippet ?? ""));
+  const rawTitles = items.map((item) => item.title ?? "未命名文本");
+  const [titles, descriptions] = await Promise.all([
+    Promise.all(rawTitles.map((value) => simplifyChinese(value))),
+    Promise.all(rawSnippets.map((value) => simplifyChinese(value))),
+  ]);
 
-      return {
-        id: `zhwikisource:${item.pageid ?? title}`,
-        title,
-        authors: ["中文维基文库"],
-        description: stripHtml(item.snippet ?? ""),
-        subjects: ["中文维基文库", "公开文本"],
-        sourceNames: ["中文维基文库"],
-        sourceUrl: `https://zh.wikisource.org/wiki/${urlTitle}`,
-        previewUrl: `https://zh.wikisource.org/wiki/${urlTitle}`,
-        access: "public_domain",
-        hasFullText: true,
-        note:
-          "来自中文维基文库的公开文本结果。后续可通过 MediaWiki API 拉取页面正文并进入全文级分析。",
-      };
-    });
+  return items.map((item, index) => {
+    const canonicalTitle = item.title ?? "未命名文本";
+    const displayTitle = titles[index]?.trim() || canonicalTitle;
+    const urlTitle = encodeURIComponent(canonicalTitle.replaceAll(" ", "_"));
+
+    return {
+      id: `zhwikisource:${item.pageid ?? canonicalTitle}`,
+      title: displayTitle,
+      authors: ["中文维基文库"],
+      description: descriptions[index]?.trim() || rawSnippets[index] || "",
+      subjects: ["中文维基文库", "公开文本"],
+      sourceNames: ["中文维基文库"],
+      sourceUrl: `https://zh.wikisource.org/wiki/${urlTitle}`,
+      previewUrl: `https://zh.wikisource.org/wiki/${urlTitle}`,
+      access: "public_domain",
+      hasFullText: true,
+      note:
+        "来自中文维基文库的公开文本结果。后续可通过 MediaWiki API 拉取页面正文并进入全文级分析。",
+    };
+  });
 }
 
 async function searchGutendex(query: string): Promise<BookResource[]> {

@@ -1,4 +1,31 @@
-import { type SourceFormat } from "@/lib/book-analysis";
+import { type BookAnalysis, type BookSource, type SourceFormat } from "@/lib/book-analysis";
+
+export type FetchedBook = {
+  title: string;
+  author: string;
+  content: string;
+  format: SourceFormat;
+  sourceLabel: string;
+  sourceUrl?: string;
+  notice?: string;
+};
+
+export type FetchBookResult =
+  | { status: "ok"; book: FetchedBook }
+  | { status: "unavailable" }
+  | { status: "error"; error: string };
+
+export type AnalyzeBookResult =
+  | {
+      status: "ok";
+      source: BookSource;
+      report: BookAnalysis;
+      fetchNotice?: string;
+      fetchedSourceLabel?: string;
+      scope: "full_text" | "metadata";
+    }
+  | { status: "error"; error: string }
+  | { status: "no_content"; error?: string };
 
 export type BookResource = {
   id: string;
@@ -40,6 +67,67 @@ export async function searchBookResources(query: string): Promise<BookResource[]
   };
 
   return payload.resources ?? [];
+}
+
+export async function analyzeBookWithLlmApi(input: {
+  resource?: BookResource;
+  source?: BookSource;
+}): Promise<AnalyzeBookResult> {
+  const response = await fetch("/api/book-analyze", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+
+  if (!response.ok) {
+    return { status: "error", error: `分析服务失败：${response.status}` };
+  }
+
+  const payload = (await response.json()) as AnalyzeBookResult;
+  return payload;
+}
+
+export async function fetchBookFullText(resource: BookResource): Promise<FetchBookResult> {
+  const response = await fetch("/api/book-fetch", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ resource }),
+  });
+
+  if (!response.ok) {
+    return {
+      status: "error",
+      error: `全文抓取服务失败：${response.status}`,
+    };
+  }
+
+  const payload = (await response.json()) as FetchBookResult;
+  return payload;
+}
+
+export function fetchedBookToAnalysisInput(
+  resource: BookResource,
+  fetched: FetchedBook,
+): {
+  title: string;
+  author: string;
+  goal: string;
+  content: string;
+  format: SourceFormat;
+  analysisScope: "full_text";
+} {
+  const noticeBlock = fetched.notice
+    ? `\n\n> 来源说明：${fetched.notice}`
+    : "";
+
+  return {
+    title: fetched.title || resource.title,
+    author: fetched.author || resource.authors.join("、") || "未知作者",
+    goal: "我希望基于全文判断这本书的结构、核心论点和阅读价值",
+    format: fetched.format,
+    analysisScope: "full_text",
+    content: `${fetched.content}${noticeBlock}`,
+  };
 }
 
 export function resourceToAnalysisInput(resource: BookResource): {
